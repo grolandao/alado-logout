@@ -1,0 +1,10 @@
+// Um canal do Discord com quem saiu em combate. Copie para AladoAvisos/destinos/, cole a url e digite !avisorecarregar
+{
+  "tipo": "discord",
+  "url": "https://discord.com/api/webhooks/COLE/AQUI",
+  "eventos": ["logout.saiu_em_combate", "logout.corpo_morreu"],
+  "textos": {
+    "logout.saiu_em_combate": "🏃 {texto}",
+    "logout.corpo_morreu": "💀 {texto}"
+  }
+}

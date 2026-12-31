@@ -1,0 +1,13 @@
+AladoLogout 1.0.0: quem sai do jogo em combate deixa o corpo no mundo por um tempo
+
+1. Precisa do alado-ue4ss e do alado-core. O alado-comandos é opcional, para os comandos do chat.
+2. Copie a pasta AladoLogout para Pal/Binaries/Linux/ue4ss/Mods/
+3. Ponha "AladoLogout" na lista de Mods/AladoCore/modulos.json
+4. Ligue o servidor. No log aparece: [alado] logout: combate de 1min; quem sai em combate deixa o corpo por 1min
+
+config.json    os tempos, os avisos e os textos
+
+Jogador:  !combate
+Admin:    !logoutrecarregar
+
+Guia: https://github.com/grolandao/alado-logout

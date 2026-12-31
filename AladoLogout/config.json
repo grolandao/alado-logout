@@ -1,0 +1,37 @@
+// AladoLogout: quem sai do jogo em combate deixa o corpo no mundo por um tempo. Mudou? Digite !logoutrecarregar no jogo.
+{
+  "ativo": true,   // false = o módulo não marca combate nem deixa corpo
+
+  // Os tempos: o número colado na unidade, que é s, min ou h: "60s", "5min", "1min 30s". De "5s" a "1h".
+  // quem fere ou é ferido por outro jogador fica em combate por este tempo. Cada golpe recomeça a contagem
+  "tempo_de_combate": "60s",
+  // true = golpe em bicho selvagem, ou dele, também põe em combate
+  "selvagens": false,
+
+  // O corpo de quem sai em combate. Ele pode ser morto, e solta o que o seu servidor manda soltar
+  "corpo": {
+    "ativo": true,    // false = só marca o combate: quem sai some na hora, como no jogo
+    "tempo": "60s"    // depois disso o corpo some, e a pessoa volta com tudo o que tinha
+  },
+
+  "avisos": {
+    "ativo": true,      // false = nenhum
+    "entrou": true,     // para o jogador, quando entra em combate
+    "acabou": true,     // para o jogador, quando o combate acaba
+    "anuncio": "nao"    // contar a todos que alguém saiu em combate: "nao", "chat" ou "tela"
+  },
+
+  // O que os jogadores leem. O que está entre { } é trocado na hora. Texto vazio = sem esse aviso
+  "textos": {
+    "entrou": "Você está em combate. Se sair agora, o seu corpo fica no jogo.",
+    "entrou_sem_corpo": "Você está em combate.",
+    "acabou": "O seu combate acabou.",
+    "anuncio": "{nome} saiu do jogo em combate. O corpo fica por {tempo}.",
+    "anuncio_sem_prazo": "{nome} saiu do jogo em combate. O corpo ficou no lugar.",
+    "falta": "Faltam {tempo} para o seu combate acabar. Se sair antes, o corpo fica por {corpo}.",
+    "falta_sem_prazo": "Faltam {tempo} para o seu combate acabar. Se sair antes, o corpo fica até você voltar.",
+    "falta_sem_corpo": "Faltam {tempo} para o seu combate acabar.",
+    "livre": "Você não está em combate.",
+    "desligado": "A marca de combate está desligada neste servidor."
+  }
+}
