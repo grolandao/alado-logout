@@ -1,7 +1,6 @@
 #include "regras.hpp"
 
 #include <algorithm>
-#include <cmath>
 
 namespace logout
 {
@@ -13,46 +12,31 @@ namespace logout
         constexpr double RESERVA_S = 60;
     }
 
-    int64_t Regras::falta(const std::string& uid, double agora) const
+    std::map<std::string, int64_t> Regras::lutando() const
     {
-        const auto i = combate_.find(uid);
-        return i == combate_.end() || i->second <= agora ? 0 : static_cast<int64_t>(std::ceil(i->second - agora));
+        std::map<std::string, int64_t> l;
+        for (const auto& uid : online_)
+            if (const int64_t f = falta(uid)) l[uid] = f;
+        return l;
     }
 
-    void Regras::opcao()
+    void Regras::opcao(double agora)
     {
         const int v = jogo::opcao();
         if (v < 0) return;
-        const bool quer = o.ativo && o.corpo && !combate_.empty();
+        const bool quer = o.ativo && o.corpo && !lutando().empty();
         if (!ligada_)
         {
             servidor_ = v;
             if (quer && v == 0) ligada_ = jogo::por_opcao(true);
         }
         else if (quer) { if (v == 0) jogo::por_opcao(true); }
-        else if (jogo::por_opcao(false)) ligada_ = false;
+        else if (desliguei_ = agora; jogo::por_opcao(false)) ligada_ = false;
     }
 
     void Regras::mudaram(double agora)
     {
-        if (!o.ativo) combate_.clear(), caidos_.clear();
-        if (ligada_) desliguei_ = agora;
-        opcao();
-    }
-
-    void Regras::golpe(const jogo::Golpe& g, double agora)
-    {
-        if (!o.ativo || (!g.jogadores && !(g.selvagem && o.selvagens)) || g.atacante == g.vitima) return;
-        ++golpes;
-        if (g.jogadores && (g.atacante.empty() || g.vitima.empty())) ++sem_dono;
-        for (const std::string* uid : {&g.atacante, &g.vitima})
-        {
-            if (!online_.count(*uid)) continue;
-            const bool novo = !falta(*uid, agora);
-            combate_[*uid] = agora + static_cast<double>(o.combate_s);
-            if (novo) fatos.push_back({Fato::ENTROU, *uid, "", "", o.combate_s, false});
-        }
-        if (!ligada_) opcao(); // já: quem apanhou pode sair neste segundo
+        opcao(agora);
     }
 
     // O corpo de quem saiu. Se o número do personagem não é conhecido, olha o mundo inteiro, no máximo uma vez por minuto
@@ -76,6 +60,7 @@ namespace logout
     void Regras::entrou(const std::string& uid, double agora)
     {
         online_.insert(uid);
+        if (!ligada_) opcao(agora); // voltou e ainda está em combate
         const auto i = corpos_.find(uid);
         if (i == corpos_.end()) return;
         fatos.push_back({Fato::VOLTOU, uid, i->second.nome, "", static_cast<int64_t>(agora - i->second.desde), i->second.morreu});
@@ -84,8 +69,8 @@ namespace logout
 
     void Regras::saiu(const std::string& uid, const std::string& nome, double agora)
     {
-        const bool lutava = falta(uid, agora) > 0, deixa = ligada_ || agora - desliguei_ < 5;
-        combate_.erase(uid), caidos_.erase(uid), online_.erase(uid);
+        const bool lutava = falta(uid) > 0, deixa = ligada_ || agora - desliguei_ < 5;
+        online_.erase(uid);
         const bool dele = e_do_servidor();
         const Corpo c = lutava || deixa ? achar(uid, agora) : jogo::corpo(uid);
         const bool ha = c != Corpo::NENHUM && c != Corpo::DESCONHECIDO, nao_sei = c == Corpo::DESCONHECIDO && !dele && (lutava || deixa);
@@ -95,24 +80,13 @@ namespace logout
             if (ha || nao_sei) corpos_[uid] = {nome, agora, agora + static_cast<double>(o.corpo_s), dele, c == Corpo::CAIDO, false, 0};
         }
         else if (nao_sei || (ha && !dele && !tirar(uid))) corpos_[uid] = {nome, agora, agora, false, false, false, 0}; // tenta de novo no próximo segundo
-        if (ligada_ && combate_.empty()) desliguei_ = agora;
-        opcao();
+        opcao(agora);
         if (!corpos_.count(uid)) largar(uid);
     }
 
-    void Regras::passo(double agora, const std::map<std::string, Corpo>& personagens)
+    void Regras::passo(double agora)
     {
-        for (auto i = combate_.begin(); i != combate_.end();)
-        {
-            const auto p = personagens.find(i->first);
-            const bool levantou = caidos_.count(i->first) && p != personagens.end() && p->second == Corpo::VIVO;
-            if (i->second > agora && !levantou) { ++i; continue; }
-            fatos.push_back({Fato::ACABOU, i->first, "", levantou ? "morreu" : "tempo", 0, false});
-            caidos_.erase(i->first);
-            i = combate_.erase(i);
-        }
-        if (ligada_ && combate_.empty()) desliguei_ = agora;
-        opcao();
+        opcao(agora);
 
         // Uma vez, na partida: corpo que ninguém aqui conhece ficou de antes
         std::vector<std::string> l;

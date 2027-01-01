@@ -1,4 +1,4 @@
-// O combate, a opção do jogo e os corpos, sem o jogo: o relógio é um número que o teste anda.
+// A opção do jogo e os corpos, sem o jogo: o relógio é um número que o teste anda.
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -22,23 +22,25 @@ void igual(const A& a, const B& b, int linha)
 static JogoFalso g;
 extern "C" JogoFalso* jogo_falso() { return &g; }
 
-struct Servidor // liga tudo como o main.cpp: quem entra é conhecido, e o mundo anda de segundo em segundo
+struct Servidor // liga tudo como o main.cpp: quem entra é conhecido, e o mundo anda de segundo em segundo. O combate é o do alado-pvp: dura 60 s, e ele lembra de quem saiu
 {
     Regras r;
     double t = 1000;
+    std::map<std::string, double> pvp;
     explicit Servidor(bool opcao = false, const std::map<std::string, Corpo>& sobras = {})
     {
         g = {};
         g.opcao = opcao, g.corpos = sobras;
-        passa(1);
+        com_pvp(), passa(1);
     }
-    void passa(int s) { for (; s > 0; --s) ++t, r.passo(t, g.personagens); }
+    void com_pvp() { r.combate = [this](const std::string& u) -> int64_t { const auto i = pvp.find(u); return i == pvp.end() || i->second <= t ? 0 : static_cast<int64_t>(i->second - t); }; }
+    void passa(int s) { for (; s > 0; --s) ++t, r.passo(t); }
     void entra(const std::string& u) { g.entra(u), r.entrou(u, t), jogo::conhecer(u, nullptr); }
     void sai(const std::string& u, Corpo c = Corpo::VIVO) { g.sai(u, c), r.saiu(u, u, t); }
-    void luta(const std::string& a, const std::string& v) { r.golpe({true, false, a, v}, t); }
-    std::string ouve() // "ENTROU ana 60"
+    void luta(const std::string& a, const std::string& v) { pvp[a] = pvp[v] = t + 60, r.mudou_o_combate(t); }
+    std::string ouve() // "SAIU ana 60 corpo"
     {
-        static const char* nomes[] = {"ENTROU", "ACABOU", "SAIU", "VOLTOU", "MORREU", "REMOVIDO"};
+        static const char* nomes[] = {"SAIU", "VOLTOU", "MORREU", "REMOVIDO"};
         std::string s;
         for (const auto& f : r.fatos)
             s += (s.empty() ? "" : "; ") + std::string(nomes[f.tipo]) + " " + f.uid + (f.motivo.empty() ? "" : " " + f.motivo) + (f.tempo ? " " + std::to_string(f.tempo) : "") + (f.com_corpo ? " corpo" : "");
@@ -48,39 +50,21 @@ struct Servidor // liga tudo como o main.cpp: quem entra é conhecido, e o mundo
 };
 static std::string S(const char* s) { return s; }
 
-static void combate()
+static void opcao_do_jogo() // ligada só enquanto alguém do servidor está em combate
 {
     Servidor s;
     for (const char* u : {"ana", "bia", "leo"}) s.entra(u);
+    CONFERE(!g.opcao), s.luta("ana", "bia"), CONFERE(g.opcao); // no próprio golpe
+    IGUAL(s.r.falta("ana"), 60), IGUAL(s.r.falta("leo"), 0), IGUAL(s.r.lutando().size(), size_t{2});
+    s.passa(40), s.luta("ana", "leo"), s.passa(20), CONFERE(g.opcao), s.passa(40), CONFERE(!g.opcao), IGUAL(g.trocas, 2);
+    s.luta("fulano", "sicrano"), s.passa(1), CONFERE(!g.opcao); // ninguém daqui
+    s.pvp.clear(), s.luta("ana", "fulano"), CONFERE(g.opcao), s.pvp.clear(), s.r.mudou_o_combate(s.t), CONFERE(!g.opcao); // o combate acabou antes do prazo
     IGUAL(s.ouve(), S(""));
-    s.luta("ana", "bia");
-    IGUAL(s.ouve(), S("ENTROU ana 60; ENTROU bia 60")), CONFERE(g.opcao); // ligada no próprio golpe
-    IGUAL(s.r.falta("ana", s.t), 60), IGUAL(s.r.falta("leo", s.t), 0);
-    s.passa(40), s.luta("ana", "leo");
-    IGUAL(s.ouve(), S("ENTROU leo 60")), IGUAL(s.r.falta("ana", s.t), 60), IGUAL(s.r.falta("bia", s.t), 20);
-    s.passa(20);
-    IGUAL(s.ouve(), S("ACABOU bia tempo")), CONFERE(g.opcao);
-    s.passa(40);
-    IGUAL(s.ouve(), S("ACABOU ana tempo; ACABOU leo tempo")), CONFERE(!g.opcao), IGUAL(g.trocas, 2);
-
-    s.luta("ana", "ana"); // o próprio Pal
-    s.r.golpe({false, true, "ana", ""}, s.t); // bicho, desligado
-    s.r.golpe({}, s.t);
-    s.luta("fulano", "sicrano"); // ninguém daqui
-    IGUAL(s.ouve(), S("")), CONFERE(!g.opcao);
-    s.luta("ana", ""); // o dono do outro lado é desconhecido, ou bateu num corpo
-    IGUAL(s.ouve(), S("ENTROU ana 60"));
-    s.passa(60), s.ouve();
-    s.r.o.selvagens = true, s.r.golpe({false, true, "", "leo"}, s.t);
-    IGUAL(s.ouve(), S("ENTROU leo 60"));
-
-    s.luta("ana", "bia"), s.ouve();
-    s.r.morreu("bia"), g.personagens["bia"] = Corpo::CAIDO, s.passa(5); // no chão ainda está em combate
-    IGUAL(s.ouve(), S("")), CONFERE(s.r.falta("bia", s.t) > 0);
-    g.personagens["bia"] = Corpo::MORTO, s.passa(3), g.personagens.erase("bia"), s.passa(3);
-    IGUAL(s.ouve(), S(""));
-    g.personagens["bia"] = Corpo::VIVO, s.passa(1); // renasceu
-    IGUAL(s.ouve(), S("ACABOU bia morreu"));
+    s.luta("ana", "bia"), s.sai("bia"), s.sai("ana"), CONFERE(!g.opcao), s.ouve(); // só quem está no servidor interessa
+    s.passa(5), s.entra("ana"), CONFERE(g.opcao), IGUAL(s.ouve(), S("VOLTOU ana 5")); // voltou, e o combate dele ainda corre
+    s.sai("ana"), IGUAL(s.ouve(), S("SAIU ana 60 corpo"));
+    Servidor sem; // sem quem conte o combate
+    sem.r.combate = nullptr, sem.entra("ana"), sem.luta("ana", "bia"), sem.passa(2), CONFERE(!g.opcao && sem.r.lutando().empty()), sem.sai("ana"), IGUAL(sem.ouve(), S("")), CONFERE(g.corpos.empty());
 }
 
 static void corpos()
@@ -95,7 +79,7 @@ static void corpos()
     s.sai("leo"); // sem combate, com a opção ligada pelos outros: o corpo dele sai na hora
     IGUAL(s.ouve(), S("")), CONFERE(g.corpos.empty()), IGUAL(g.removidos.size(), size_t{1});
     s.passa(10), s.sai("ana");
-    IGUAL(s.ouve(), S("SAIU ana 30 corpo")), CONFERE(g.corpos.count("ana")), IGUAL(s.r.falta("ana", s.t), 0);
+    IGUAL(s.ouve(), S("SAIU ana 30 corpo")), CONFERE(g.corpos.count("ana")), IGUAL(s.r.lutando().count("ana"), size_t{0});
     s.passa(29);
     IGUAL(s.ouve(), S("")), CONFERE(g.corpos.count("ana"));
     s.passa(1);
@@ -107,7 +91,7 @@ static void corpos()
     s.passa(20), s.entra("ana");
     IGUAL(s.ouve(), S("VOLTOU ana 20"));
     const size_t antes = g.removidos.size();
-    s.passa(60), IGUAL(g.removidos.size(), antes), CONFERE(g.personagens.count("ana"));
+    s.passa(60), IGUAL(g.removidos.size(), antes), CONFERE(s.r.no_servidor("ana"));
 
     // o jogo levou o corpo velho e o evento da entrada só chega depois
     s.luta("ana", "bia"), s.sai("ana"), s.passa(5), s.ouve();
@@ -145,7 +129,7 @@ static void mortes()
     s.passa(25), g.corpos["ana"] = Corpo::CAIDO, s.passa(30);
     IGUAL(s.ouve(), S("")), CONFERE(g.corpos.count("ana"));
     g.corpos["ana"] = Corpo::MORTO, s.passa(9);
-    IGUAL(s.ouve(), S("MORREU ana 56 corpo; ACABOU bia tempo")), CONFERE(g.corpos.count("ana"));
+    IGUAL(s.ouve(), S("MORREU ana 56 corpo")), CONFERE(g.corpos.count("ana"));
     s.passa(2), CONFERE(!g.corpos.count("ana")), s.ouve();
 
     // no chão para sempre: tem limite
@@ -159,7 +143,7 @@ static void mortes()
 
     // quem sai já morto não deixa corpo; o corpo que some vivo não é dado como morto
     s.entra("ana"), s.luta("ana", "bia"), s.sai("ana", Corpo::NENHUM);
-    IGUAL(s.ouve(), S("ENTROU ana 60; SAIU ana")), CONFERE(s.r.corpos().empty());
+    IGUAL(s.ouve(), S("SAIU ana")), CONFERE(s.r.corpos().empty());
     s.entra("ana"), s.luta("ana", "bia"), s.sai("ana"), s.ouve(), g.corpos.erase("ana"), s.passa(5);
     IGUAL(s.ouve(), S("")), CONFERE(s.r.corpos().empty());
 }
@@ -187,7 +171,7 @@ static void reinicio_e_opcoes()
     }
     { // o mundo demora a carregar
         Servidor s;
-        s.r = {}, g = {}, g.mundo = false, g.corpos["velho"] = Corpo::VIVO;
+        s.r = {}, s.com_pvp(), g = {}, g.mundo = false, g.corpos["velho"] = Corpo::VIVO;
         s.passa(20), CONFERE(!s.r.varreu()), IGUAL(g.varreduras, 0);
         g.mundo = true, s.passa(3), CONFERE(s.r.varreu() && g.corpos.empty());
     }
@@ -195,11 +179,11 @@ static void reinicio_e_opcoes()
         Servidor s;
         s.entra("ana"), s.entra("bia"), s.luta("ana", "bia"), s.sai("ana"), s.ouve(), CONFERE(g.opcao);
         s.r.o.ativo = false, s.r.mudaram(s.t);
-        CONFERE(!g.opcao && s.r.combate().empty() && g.corpos.count("ana"));
-        s.luta("bia", "bia2"), CONFERE(!g.opcao), IGUAL(s.r.falta("bia", s.t), 0);
+        CONFERE(!g.opcao && s.r.lutando().empty() && g.corpos.count("ana"));
+        s.luta("bia", "bia2"), CONFERE(!g.opcao), IGUAL(s.r.falta("bia"), 0);
         s.passa(60), CONFERE(g.corpos.empty()), IGUAL(s.ouve(), S("REMOVIDO ana tempo 60"));
     }
-    { // só marcar o combate
+    { // sem corpo
         Servidor s;
         s.r.o.corpo = false;
         s.entra("ana"), s.entra("bia"), s.luta("ana", "bia"), CONFERE(!g.opcao), s.ouve();
@@ -237,7 +221,7 @@ static void textos_e_documentos(const std::string& repo)
     CONFERE(ler_tempo("60s", n) && n == 60), CONFERE(ler_tempo("1min 30s", n) && n == 90), CONFERE(ler_tempo("1h", n) && n == 3600);
     for (const char* e : {"60", "60 s", "1m", "1h30min", "", " 60s", "30s 1min", "-5s"}) CONFERE(!ler_tempo(e, n));
     IGUAL(tempo_certo(S("90 segundos")), S("1min 30s")), IGUAL(tempo_certo(S("1 minuto")), S("1min")), IGUAL(tempo_certo(S("logo")), S("")), IGUAL(tempo_certo(75), S("1min 15s"));
-    IGUAL(trocar("{a} e {b}", {{"a", "{b}"}}), S("{b} e {b}")), IGUAL(parecido("tempo_combate", {"ativo", "tempo_de_combate"}), S("tempo_de_combate"));
+    IGUAL(trocar("{a} e {b}", {{"a", "{b}"}}), S("{b} e {b}")), IGUAL(parecido("anucio", {"ativo", "anuncio"}), S("anuncio"));
 
     // todo bloco json dos documentos e todo exemplo abre; todo texto e toda opção do config.json estão no guia
     int blocos = 0;
@@ -271,7 +255,7 @@ static void textos_e_documentos(const std::string& repo)
 
 int main(int, char** v)
 {
-    combate(), corpos(), mortes(), do_servidor(), reinicio_e_opcoes(), textos_e_documentos(v[1]);
+    opcao_do_jogo(), corpos(), mortes(), do_servidor(), reinicio_e_opcoes(), textos_e_documentos(v[1]);
     std::cout << "puro: " << certas << " certas, " << erradas << " erradas\n";
     return erradas != 0;
 }

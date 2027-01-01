@@ -1,14 +1,14 @@
 // AladoLogout: quem sai do jogo em combate deixa o corpo no mundo por um tempo. As contas estão em regras.cpp, sem o jogo.
-// O que lê e muda o jogo está em jogo.cpp.
+// O que lê e muda o jogo está em jogo.cpp. Quem conta o combate é o alado-pvp: aqui só se pergunta.
 #include <algorithm>
 #include <chrono>
 #include <fstream>
 #include <functional>
 #include <sstream>
-#include <utility>
 
 #include <alado/alado.hpp>
 
+#include "../include/alado_pvp.h"
 #include "jogo.hpp"
 #include "regras.hpp"
 #include "texto.hpp"
@@ -21,13 +21,11 @@ namespace
 {
     constexpr size_t PAGINA = 900;
     constexpr double NOME_S = 30;
-    const char* const GOLPE = "/Script/Pal.PalPlayerController:DamageReactionComponent_ProcessDamage_ToServer_";
 
     // Os mesmos do config.json
     const std::map<std::string, std::string> TEXTOS = {
-        {"entrou", "Você está em combate. Se sair agora, o seu corpo fica no jogo."},
-        {"entrou_sem_corpo", "Você está em combate."},
-        {"acabou", "O seu combate acabou."},
+        {"corpo", "Se sair do jogo em combate, o seu corpo fica no mundo por {tempo}."},
+        {"corpo_sem_prazo", "Se sair do jogo, o seu corpo fica no mundo até você voltar."},
         {"anuncio", "{nome} saiu do jogo em combate. O corpo fica por {tempo}."},
         {"anuncio_sem_prazo", "{nome} saiu do jogo em combate. O corpo ficou no lugar."},
         {"falta", "Faltam {tempo} para o seu combate acabar. Se sair antes, o corpo fica por {corpo}."},
@@ -55,16 +53,17 @@ namespace
     const char* estado(const Regras::Resto& r) { return r.morreu ? "morto" : r.caiu ? "caido" : "vivo"; }
 }
 
-struct Avisos { bool ativo = true, entrou = true, acabou = true; std::string anuncio = "nao"; };
+struct Avisos { bool ativo = true, corpo = true; std::string anuncio = "nao"; };
 
 struct Logout : alado::Modulo
 {
     Regras r;
     Avisos av;
     std::map<std::string, std::string> textos = TEXTOS;
-    bool parado = false; // o jogo mudou: nada é marcado
-    jogo::Golpe golpe;
-    bool ha_golpe = false;
+    bool parado = false; // o jogo mudou: nenhum corpo é deixado
+    const AladoPvp* pvp = nullptr; // nulo = o que está instalado não serve
+    bool contavam = false;         // na última olhada, a parte "combate" do alado-pvp estava ligada
+    std::string comando = "combate", comando_recarregar = "logoutrecarregar";
     struct Conhecido { std::string nome; double visto = 0; };
     std::map<std::string, Conhecido> nomes; // o nome muda durante o jogo: vale por pouco tempo
     int volta = 0;
@@ -72,8 +71,11 @@ struct Logout : alado::Modulo
     void iniciar() override
     {
         ler_opcoes(config);
+        achar_pvp();
         acoes_e_comandos();
         ligar_no_jogo();
+        contavam = contam();
+        if (r.o.ativo && !contavam) aviso(falta_ligar());
         const auto uid = [](const Json& d) { return d.value("uid", ""); };
         ouvir("jogador.entrou", [this, uid](const std::string&, const Json& d) { nomear(uid(d), d.value("nome", "")), r.entrou(uid(d), relogio()), conhecer(uid(d)), contar(); });
         ouvir("jogador.pronto", [this, uid](const std::string&, const Json& d) { conhecer(uid(d)); });
@@ -83,7 +85,6 @@ struct Logout : alado::Modulo
             r.saiu(uid(d), nomes[uid(d)].nome, relogio()), contar();
             nomes.erase(uid(d));
         });
-        ouvir("jogador.morreu", [this, uid](const std::string&, const Json& d) { r.morreu(uid(d)); });
         a_cada(1000, [this] { passo(); });
         info(resumo());
     }
@@ -91,7 +92,57 @@ struct Logout : alado::Modulo
     std::string resumo() const
     {
         if (!r.o.ativo) return "desligado no config.json";
-        return "combate de " + tempo_certo(r.o.combate_s) + (r.o.selvagens ? ", também contra bichos" : "") + (r.o.corpo ? "; quem sai em combate deixa o corpo por " + tempo_certo(r.o.corpo_s) : "; sem corpo");
+        const std::string t = r.o.corpo ? "quem sai em combate deixa o corpo por " + tempo_certo(r.o.corpo_s) : "quem sai em combate não deixa corpo";
+        return contam() ? t : "parado até o combate do alado-pvp ser ligado. Depois, " + t;
+    }
+
+    // --- O alado-pvp: quem diz quem está em combate -----------------------------------------------------------------------------
+
+    void achar_pvp()
+    {
+        pvp = servico<AladoPvp>("pvp", ALADO_PVP_VERSAO);
+        if (!ALADO_PVP_TEM(pvp, ouvir_combate)) return void(pvp = nullptr);
+        r.combate = [this](const std::string& uid) -> int64_t { return contam() ? pvp->em_combate(uid.c_str()) : 0; };
+        pvp->ouvir_combate([](const char* uid, int32_t segundos, void* meu) {
+            try { static_cast<Logout*>(meu)->mudou_o_combate(uid, segundos); } catch (...) {}
+        }, this);
+    }
+    bool contam() const { return pvp && pvp->parte_ligada(ALADO_PVP_PARTE_COMBATE) == 1; }
+    std::string falta_ligar() const
+    {
+        return (pvp ? "a parte \"combate\" do alado-pvp está desligada. Em AladoPvp/config.json ponha \"ativo\": true e \"combate\": { \"ativo\": true }, e digite !pvprecarregar"
+                    : std::string("o alado-pvp instalado é mais velho que o 1.1.0: atualize-o")) + ". Até lá, ninguém deixa o corpo ao sair";
+    }
+    void mudou_o_combate(const std::string& uid, int32_t segundos) // no próprio golpe
+    {
+        if (parado || !r.o.ativo) return;
+        r.mudou_o_combate(relogio());
+        if (segundos <= 0 || !r.no_servidor(uid)) return;
+        conhecer(uid); // se ele sair neste segundo, já sei qual é o corpo
+        if (r.e_do_servidor()) avisar(uid, av.corpo, dizer("corpo_sem_prazo"));
+        else if (r.o.corpo) avisar(uid, av.corpo, dizer("corpo", {{"tempo", tempo_certo(r.o.corpo_s)}}));
+    }
+    // O que era daqui na 1.0.0 e foi para o alado-pvp: diz como se escreve lá, com os valores desta pessoa
+    static std::vector<std::string> do_pvp(const Json& c)
+    {
+        std::vector<std::string> l, velhas;
+        const auto tem = [](const Json& j, const char* k) { return j.is_object() && j.contains(k); };
+        if (tem(c, "tempo_de_combate")) velhas.push_back("\"tempo_de_combate\"");
+        if (tem(c, "selvagens")) velhas.push_back("\"selvagens\"");
+        if (!velhas.empty())
+        {
+            int64_t s = 0;
+            std::string t = "60s";
+            if (const Json v = c.value("tempo_de_combate", Json()); v.is_string() && ler_tempo(v, s)) t = v;
+            l.push_back("config.json: " + juntar(velhas, " e ") + (velhas.size() > 1 ? " agora são" : " agora é") + " do alado-pvp. Em AladoPvp/config.json escreva \"combate\": { \"ativo\": true, \"tempo\": \"" + t + "\", \"selvagens\": " +
+                        (c.value("selvagens", Json()) == Json(true) ? "true" : "false") + " } e digite !pvprecarregar. Pode apagar daqui");
+        }
+        velhas.clear();
+        for (const auto& [g, k] : {std::pair{"avisos", "entrou"}, {"avisos", "acabou"}, {"textos", "entrou"}, {"textos", "entrou_sem_corpo"}, {"textos", "acabou"}})
+            if (tem(c, g) && tem(c[g], k)) velhas.push_back("\"" + std::string(g) + "." + k + "\"");
+        if (!velhas.empty())
+            l.push_back("config.json: o aviso de entrar e sair de combate agora é do alado-pvp: lá são \"avisos.combate\", \"textos.combate\" e \"textos.combate_acabou\". Pode apagar daqui " + juntar(velhas, ", "));
+        return l;
     }
 
     // --- O config.json -------------------------------------------------------------------------------------------------------
@@ -100,7 +151,7 @@ struct Logout : alado::Modulo
     {
         Opcoes o;
         av = {}, textos = TEXTOS;
-        std::vector<std::string> ruim;
+        std::vector<std::string> ruim = do_pvp(c);
         const auto errado = [&](const std::string& k, const std::string& t) { ruim.push_back("config.json: \"" + k + "\" " + t + "; fiquei com o de fábrica"); };
         const auto sim_nao = [&](const std::string& k, const Json& v, bool& onde) { v.is_boolean() ? void(onde = v) : errado(k, "é true ou false, sem aspas"); };
         const auto um_de = [&](const std::string& k, const Json& v, std::string& onde, const std::vector<std::string>& opcoes) {
@@ -128,22 +179,32 @@ struct Logout : alado::Modulo
             }
         };
         const auto liga = [&](bool& onde) -> Um { return [&, onde = &onde](const std::string& k, const Json& v) { sim_nao(k, v, *onde); }; };
-        std::map<std::string, Um> dos_textos;
+        const Um foi = [](const std::string&, const Json&) {}; // do_pvp já disse
+        std::map<std::string, Um> dos_textos = {{"entrou", foi}, {"entrou_sem_corpo", foi}, {"acabou", foi}};
         for (const auto& t : TEXTOS) dos_textos[t.first] = [&, n = t.first](const std::string& k, const Json& v) { v.is_string() ? void(textos[n] = v) : errado(k, "é um texto entre aspas"); };
         const std::map<std::string, Um> do_corpo = {
             {"ativo", liga(o.corpo)},
             {"tempo", [&](const std::string& k, const Json& v) { duracao(k, v, o.corpo_s, 5, 3600); }},
         };
         const std::map<std::string, Um> dos_avisos = {
-            {"ativo", liga(av.ativo)}, {"entrou", liga(av.entrou)}, {"acabou", liga(av.acabou)},
+            {"ativo", liga(av.ativo)}, {"corpo", liga(av.corpo)}, {"entrou", foi}, {"acabou", foi},
             {"anuncio", [&](const std::string& k, const Json& v) { um_de(k, v, av.anuncio, {"nao", "chat", "tela"}); }},
         };
+        const auto nome_de_comando = [&](std::string& onde) -> Um {
+            return [&, onde = &onde](const std::string& k, const Json& v) {
+                if (v.is_string() && v.get<std::string>().find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_") == std::string::npos) *onde = v;
+                else errado(k, "é o nome do comando sem o !, só com letras minúsculas e números; \"\" = não criar");
+            };
+        };
+        comando = "combate", comando_recarregar = "logoutrecarregar";
+        const std::map<std::string, Um> dos_comandos = {{"combate", nome_de_comando(comando)}, {"recarregar", nome_de_comando(comando_recarregar)}};
         grupo("", c, {
             {"ativo", liga(o.ativo)},
-            {"tempo_de_combate", [&](const std::string& k, const Json& v) { duracao(k, v, o.combate_s, 5, 3600); }},
-            {"selvagens", liga(o.selvagens)},
+            {"tempo_de_combate", foi},
+            {"selvagens", foi},
             {"corpo", [&](const std::string& k, const Json& v) { grupo(k, v, do_corpo); }},
             {"avisos", [&](const std::string& k, const Json& v) { grupo(k, v, dos_avisos); }},
+            {"comandos", [&](const std::string& k, const Json& v) { grupo(k, v, dos_comandos); }},
             {"textos", [&](const std::string& k, const Json& v) { grupo(k, v, dos_textos); }},
         });
         r.o = o;
@@ -162,8 +223,10 @@ struct Logout : alado::Modulo
             aviso("config.json: " + e);
             return alado::falha(422, "config_invalido", "config.json: " + e + ". Nada mudou");
         }
-        const std::vector<std::string> ruim = ler_opcoes(c);
+        std::vector<std::string> ruim = ler_opcoes(c);
         if (!parado) r.mudaram(relogio());
+        contavam = contam();
+        if (r.o.ativo && !contavam) ruim.insert(ruim.begin(), falta_ligar()), aviso(falta_ligar());
         if (!ruim.empty() && !uid.empty())
             chamar("mensagem.janela", {{"jogador", uid}, {"titulo", "AladoLogout"}, {"texto", cortar("Confira:\n\n- " + juntar(ruim, "\n- "), PAGINA)}});
         info("recarregado: " + resumo());
@@ -182,10 +245,9 @@ struct Logout : alado::Modulo
     {
         acao("logout.falta", R"({"descricao":"diz ao jogador quanto falta para o combate dele acabar","api":false,"leitura":true,"parametros":{"jogador":{"tipo":"jogador","obrigatorio":true}}})",
              [this](const Json& d) { return falta(d["jogador"]); });
-        acao("logout.combate", R"({"descricao":"quem está em combate agora e quanto falta","leitura":true})", [this](const Json&) {
+        acao("logout.combate", R"({"descricao":"quem está no servidor e em combate agora, pelo alado-pvp, e quanto falta","leitura":true})", [this](const Json&) {
             Json l = Json::array();
-            for (const auto& [uid, ate] : r.combate())
-                if (const int64_t f = r.falta(uid, relogio())) l.push_back({{"uid", uid}, {"nome", nome_de(uid)}, {"falta_s", f}});
+            for (const auto& [uid, f] : r.lutando()) l.push_back({{"uid", uid}, {"nome", nome_de(uid)}, {"falta_s", f}});
             return alado::certo(l);
         });
         acao("logout.corpos", R"({"descricao":"os corpos de quem saiu em combate","leitura":true})", [this](const Json&) {
@@ -197,15 +259,15 @@ struct Logout : alado::Modulo
         acao("logout.recarregar", R"({"descricao":"lê o config.json de novo, sem reiniciar","parametros":{"jogador":{"tipo":"jogador"}}})", [this](const Json& d) { return recarregar(d.value("jogador", "")); });
         acao("logout.diagnostico", R"({"descricao":"o que o módulo achou no jogo e quanto já trabalhou","leitura":true})", [this](const Json&) { return diagnostico(); });
 
-        criar({{"nome", "combate"}, {"ajuda", "quanto falta para o seu combate acabar"}, {"quem", "todos"}, {"acao", "logout.falta"}});
-        criar({{"nome", "logoutrecarregar"}, {"ajuda", "lê o config.json do AladoLogout de novo"}, {"quem", "admin"}, {"acao", "logout.recarregar"}});
+        if (!comando.empty()) criar({{"nome", comando}, {"ajuda", "quanto falta para o seu combate acabar"}, {"quem", "todos"}, {"acao", "logout.falta"}});
+        if (!comando_recarregar.empty()) criar({{"nome", comando_recarregar}, {"ajuda", "lê o config.json do AladoLogout de novo"}, {"quem", "admin"}, {"acao", "logout.recarregar"}});
     }
 
     Resposta falta(const std::string& uid) const
     {
-        const int64_t f = r.falta(uid, relogio());
+        const int64_t f = r.falta(uid);
         const bool prazo = !r.e_do_servidor();
-        const char* qual = parado || !r.o.ativo ? "desligado" : !f ? "livre" : !prazo ? "falta_sem_prazo" : r.o.corpo ? "falta" : "falta_sem_corpo";
+        const char* qual = parado || !r.o.ativo || !contam() ? "desligado" : !f ? "livre" : !prazo ? "falta_sem_prazo" : r.o.corpo ? "falta" : "falta_sem_corpo";
         return alado::certo({{"em_combate", f > 0}, {"falta_s", f}, {"mensagem", dizer(qual, {{"tempo", tempo_certo(f)}, {"corpo", tempo_certo(r.o.corpo_s)}})}});
     }
 
@@ -219,8 +281,8 @@ struct Logout : alado::Modulo
             troca = jogo::por_opcao(v) && jogo::opcao() == v && troca;
         }
         return alado::certo({{"jogo_reconhecido", !parado}, {"opcao", {{"valor", v < 0 ? Json() : Json(v == 1)}, {"do_servidor", r.servidor() < 0 ? Json() : Json(r.servidor() == 1)}, {"ligada_pelo_modulo", r.ligada()}, {"troca_e_devolve", troca}}},
-                             {"procurei_corpos", r.varreu()}, {"varreduras", r.varreduras}, {"em_combate", r.combate().size()}, {"corpos", r.corpos().size()},
-                             {"golpes", r.golpes}, {"golpes_sem_dono", r.sem_dono}, {"corpos_removidos", r.removidos}});
+                             {"procurei_corpos", r.varreu()}, {"varreduras", r.varreduras}, {"em_combate", r.lutando().size()}, {"corpos", r.corpos().size()},
+                             {"combate", !pvp ? "alado-pvp antigo" : contam() ? "do alado-pvp" : "desligado no alado-pvp"}, {"corpos_removidos", r.removidos}});
     }
 
     // --- O jogo --------------------------------------------------------------------------------------------------------------------
@@ -229,24 +291,9 @@ struct Logout : alado::Modulo
     {
         const auto falta = jogo::iniciar();
         for (const auto& f : falta) aviso("o jogo não tem " + f);
-        const auto ponteiro = [](alado::Chamada& c, const char* n) { void** p = c.parametro<void*>(n); return p ? *p : nullptr; };
-        // A última ordem de VALOR lê quem bateu em quem, com os dois ainda de pé. DEPOIS só roda se nenhum módulo barrou o golpe
-        const auto golpes = [this](const char* qual, std::function<jogo::Golpe(alado::Chamada&)> ler) {
-            const std::string f = std::string(GOLPE) + qual;
-            const bool a = gancho(f, ALADO_VALOR, [this, ler](alado::Chamada& c) { ha_golpe = false; if (r.o.ativo && !parado) golpe = ler(c), ha_golpe = true; }, 1000000);
-            const bool b = gancho(f, ALADO_DEPOIS, [this](alado::Chamada&) { if (std::exchange(ha_golpe, false)) r.golpe(golpe, relogio()), contar(); });
-            return a && b;
-        };
-        bool certo = falta.empty();
-        if (certo)
-        {
-            certo = golpes("ToEnemyPlayer", [ponteiro](alado::Chamada& c) { return jogo::em_inimigo(c.objeto(), ponteiro(c, "Defender")); }) && certo;
-            certo = golpes("ToNPC", [ponteiro](alado::Chamada& c) { return jogo::em_pal(c.objeto(), ponteiro(c, "Defender")); }) && certo;
-            certo = golpes("ToSelfPlayer", [](alado::Chamada& c) { return jogo::em_mim(c.objeto(), c.parametro<void*>("DefenderOtomo")); }) && certo;
-        }
-        if (certo) return;
+        if (falta.empty()) return;
         parado = true;
-        erro("o jogo mudou: não marco combate nem deixo corpo até sair uma versão nova");
+        erro("o jogo mudou: não deixo corpo de ninguém até sair uma versão nova");
     }
 
     void conhecer(const std::string& uid) const { if (!parado) jogo::conhecer(uid, objeto(uid, ALADO_PLAYERSTATE)); }
@@ -254,11 +301,14 @@ struct Logout : alado::Modulo
     void passo()
     {
         if (parado) return;
+        if (const bool sim = contam(); sim != contavam)
+        {
+            contavam = sim;
+            if (r.o.ativo) sim ? info("o combate do alado-pvp foi ligado: " + resumo()) : aviso(falta_ligar());
+        }
         if (++volta % 5 == 0)
-            for (const auto& x : r.combate()) conhecer(x.first);
-        std::map<std::string, Corpo> caidos;
-        for (const auto& uid : r.caidos()) caidos[uid] = jogo::personagem(objeto(uid, ALADO_CORPO));
-        r.passo(relogio(), caidos);
+            for (const auto& x : r.lutando()) conhecer(x.first);
+        r.passo(relogio());
         contar();
     }
 
@@ -292,16 +342,6 @@ struct Logout : alado::Modulo
             const auto anota = [&](const char* evento) { d["evento"] = evento, d.erase("texto"), registrar("logout", d), info(evento + (": " + quem)); };
             switch (f.tipo)
             {
-            case Fato::ENTROU:
-                d["tempo_s"] = f.tempo;
-                emite("entrou_em_combate", quem + " entrou em combate");
-                avisar(f.uid, av.entrou, dizer(r.o.corpo || r.e_do_servidor() ? "entrou" : "entrou_sem_corpo"));
-                break;
-            case Fato::ACABOU:
-                d["motivo"] = f.motivo;
-                emite("acabou", "O combate de " + quem + " acabou");
-                avisar(f.uid, av.acabou, dizer("acabou"));
-                break;
             case Fato::SAIU:
             {
                 d["corpo"] = f.com_corpo, d["tempo_s"] = f.tempo;
@@ -331,4 +371,4 @@ struct Logout : alado::Modulo
     }
 };
 
-ALADO_MODULO(Logout, "logout", "1.0.0", "", "comandos")
+ALADO_MODULO(Logout, "logout", "2.0.0", "pvp", "comandos")

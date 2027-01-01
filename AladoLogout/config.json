@@ -1,31 +1,27 @@
 // AladoLogout: quem sai do jogo em combate deixa o corpo no mundo por um tempo. Mudou? Digite !logoutrecarregar no jogo.
+// Quem diz quem está em combate, e por quanto tempo, é o alado-pvp: ligue "combate": { "ativo": true } em AladoPvp/config.json.
 {
-  "ativo": true,   // false = o módulo não marca combate nem deixa corpo
-
-  // Os tempos: o número colado na unidade, que é s, min ou h: "60s", "5min", "1min 30s". De "5s" a "1h".
-  // quem fere ou é ferido por outro jogador fica em combate por este tempo. Cada golpe recomeça a contagem
-  "tempo_de_combate": "60s",
-  // true = golpe em bicho selvagem, ou dele, também põe em combate
-  "selvagens": false,
+  "ativo": true,   // false = o módulo não deixa corpo nem avisa
 
   // O corpo de quem sai em combate. Ele pode ser morto, e solta o que o seu servidor manda soltar
   "corpo": {
-    "ativo": true,    // false = só marca o combate: quem sai some na hora, como no jogo
-    "tempo": "60s"    // depois disso o corpo some, e a pessoa volta com tudo o que tinha
+    "ativo": true,    // false = quem sai some na hora, como no jogo
+    "tempo": "60s"    // depois disso o corpo some, e a pessoa volta com tudo o que tinha. "60s", "5min", "1min 30s": de "5s" a "1h"
   },
 
   "avisos": {
     "ativo": true,      // false = nenhum
-    "entrou": true,     // para o jogador, quando entra em combate
-    "acabou": true,     // para o jogador, quando o combate acaba
+    "corpo": true,      // para o jogador, quando entra em combate: se sair, o corpo fica
     "anuncio": "nao"    // contar a todos que alguém saiu em combate: "nao", "chat" ou "tela"
   },
 
+  // os nomes dos comandos, sem o !. Vazio = não cria. Só esta mudança espera o próximo reinício
+  "comandos": { "combate": "combate", "recarregar": "logoutrecarregar" },
+
   // O que os jogadores leem. O que está entre { } é trocado na hora. Texto vazio = sem esse aviso
   "textos": {
-    "entrou": "Você está em combate. Se sair agora, o seu corpo fica no jogo.",
-    "entrou_sem_corpo": "Você está em combate.",
-    "acabou": "O seu combate acabou.",
+    "corpo": "Se sair do jogo em combate, o seu corpo fica no mundo por {tempo}.",
+    "corpo_sem_prazo": "Se sair do jogo, o seu corpo fica no mundo até você voltar.",
     "anuncio": "{nome} saiu do jogo em combate. O corpo fica por {tempo}.",
     "anuncio_sem_prazo": "{nome} saiu do jogo em combate. O corpo ficou no lugar.",
     "falta": "Faltam {tempo} para o seu combate acabar. Se sair antes, o corpo fica por {corpo}.",

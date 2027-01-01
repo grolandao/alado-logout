@@ -48,10 +48,8 @@ namespace logout::jogo
 
         struct P
         {
-            UClass *estado, *controle, *peao, *personagem, *pal, *montador, *ausente; // ausente: quem controla o corpo de quem saiu
-            int32_t uid, numero, controle_estado, controle_peao, peao_estado, peao_controle, dono, instigador, parametros, treinador, ausente_uid;
-            UFunction *componente, *montado, *montaria, *em_mim;
-            int32_t c_classe, c_volta, m_volta, r_volta, info, otomo, info_atacante;
+            UClass *estado, *controle, *peao, *personagem, *pal, *ausente; // ausente: quem controla o corpo de quem saiu
+            int32_t numero, controle_peao, peao_controle, parametros, ausente_uid;
             FBoolProperty *e_corpo, *opcao;
             UObject* util;
             UFunction *opcoes, *gerente, *ficha, *ator, *numero_do_ator, *destruir, *morto, *caido;
@@ -73,61 +71,6 @@ namespace logout::jogo
             return v;
         }
 
-        // --- De quem é ---------------------------------------------------------------------------------------------------
-
-        UObject* estado_do_controle(UObject* c)
-        {
-            UObject* r = e(c, p.controle) ? apontado(c, p.controle_estado) : nullptr;
-            return e(r, p.estado) ? r : nullptr;
-        }
-        UObject* estado_do_peao(UObject* o) // o corpo a pé, ou a montaria que o jogador controla
-        {
-            if (!e(o, p.peao)) return nullptr;
-            UObject* r = apontado(o, p.peao_estado);
-            return r ? (e(r, p.estado) ? r : nullptr) : estado_do_controle(apontado(o, p.dono));
-        }
-        UObject* treinador(UObject* pal) // o corpo do dono de um Pal que está fora da esfera ou é montaria. Pal de base não tem
-        {
-            if (!e(pal, p.pal) || e(pal, p.personagem)) return nullptr;
-            UObject* c = apontado(pal, p.parametros);
-            return c ? apontado(c, p.treinador) : nullptr;
-        }
-        // Montado, o corpo do jogador fica sem PlayerState: quem sabe é a montaria
-        UObject* estado_do_montado(UObject* corpo)
-        {
-            if (!e(corpo, p.personagem) || !p.montador || p.c_classe < 0) return nullptr;
-            UObject* c = chamar<UObject*>(corpo, p.componente, p.c_volta, p.c_classe, p.montador);
-            if (!vivo(c) || !chamar<bool>(c, p.montado, p.m_volta)) return nullptr;
-            UObject* m = chamar<UObject*>(c, p.montaria, p.r_volta);
-            if (!vivo(m)) return nullptr;
-            if (UObject* r = estado_do_peao(m)) return r;
-            return estado_do_peao(treinador(m));
-        }
-        UObject* estado_do_corpo(UObject* corpo)
-        {
-            UObject* r = estado_do_peao(corpo);
-            return r ? r : estado_do_montado(corpo);
-        }
-
-        // Quem responde por um golpe: o jogador, o dono do Pal, ou o dono do projétil (Instigator, depois Owner)
-        struct Autor { UObject* estado = nullptr; bool jogador = false, com_dono = false, bicho = false; };
-        Autor responsavel(UObject* quem)
-        {
-            for (int i = 0; vivo(quem) && i < 3; ++i)
-            {
-                if (e(quem, p.personagem)) return {estado_do_corpo(quem), true, true, false};
-                if (e(quem, p.pal))
-                {
-                    if (UObject* r = estado_do_peao(quem)) return {r, false, true, false};
-                    UObject* t = treinador(quem);
-                    return {estado_do_corpo(t), false, t != nullptr, t == nullptr};
-                }
-                UObject* acima = apontado(quem, p.instigador);
-                quem = acima ? acima : apontado(quem, p.dono);
-            }
-            return {};
-        }
-
         std::string texto(const Guid& g)
         {
             if (!(g.a | g.b | g.c | g.d)) return {};
@@ -135,7 +78,6 @@ namespace logout::jogo
             std::snprintf(t, sizeof(t), "%08X%08X%08X%08X", g.a, g.b, g.c, g.d);
             return t;
         }
-        std::string uid_de(UObject* estado) { return texto(ler<Guid>(estado, p.uid, Guid{})); }
 
         // --- O mundo e os corpos -------------------------------------------------------------------------------------------
 
@@ -216,37 +158,15 @@ namespace logout::jogo
         achar(p.peao, u"/Script/Engine.Pawn");
         achar(p.personagem, u"/Script/Pal.PalPlayerCharacter");
         achar(p.pal, u"/Script/Pal.PalCharacter");
-        achar(p.montador, u"/Script/Pal.PalRiderComponent");
         achar(p.ausente, u"/Script/Pal.PalLogoutPlayerController");
-        pos(p.uid, p.estado, u"PlayerUId");
         pos(p.numero, p.estado, u"IndividualHandleId");
-        pos(p.controle_estado, p.controle, u"PlayerState");
         pos(p.controle_peao, p.controle, u"Pawn");
-        pos(p.peao_estado, p.peao, u"PlayerState");
         pos(p.peao_controle, p.peao, u"Controller");
-        pos(p.dono, p.peao, u"Owner");
-        pos(p.instigador, p.peao, u"Instigator");
         pos(p.parametros, p.pal, u"CharacterParameterComponent");
         pos(p.ausente_uid, p.ausente, u"PlayerUId");
         sim_nao(p.e_corpo, p.personagem, u"bIsLogoutPlayer");
         UClass* c = nullptr;
-        achar(c, u"/Script/Pal.PalCharacterParameterComponent");
-        pos(p.treinador, c, u"Trainer");
-
-        achar(p.componente, u"/Script/Engine.Actor:GetComponentByClass");
-        pos(p.c_classe, p.componente, u"ComponentClass");
-        pos(p.c_volta, p.componente, u"ReturnValue");
-        achar(p.montado, u"/Script/Pal.PalRiderComponent:IsRiding");
-        pos(p.m_volta, p.montado, u"ReturnValue");
-        achar(p.montaria, u"/Script/Pal.PalRiderComponent:GetRindingActor"); // escrito assim no jogo
-        pos(p.r_volta, p.montaria, u"ReturnValue");
-        achar(p.em_mim, u"/Script/Pal.PalPlayerController:DamageReactionComponent_ProcessDamage_ToServer_ToSelfPlayer");
-        pos(p.info, p.em_mim, u"Info");
-        pos(p.otomo, p.em_mim, u"DefenderOtomo");
         UStruct* s = nullptr;
-        achar(s, u"/Script/Pal.PalDamageInfo");
-        pos(p.info_atacante, s, u"Attacker");
-
         achar(p.util, u"/Script/Pal.Default__PalUtility");
         achar(p.opcoes, u"/Script/Pal.PalUtility:GetOptionSubsystem");
         pos(p.o_mundo, p.opcoes, u"WorldContextObject");
@@ -276,25 +196,6 @@ namespace logout::jogo
         return falta;
     }
 
-    Golpe em_inimigo(void* controle, void* defensor)
-    {
-        UObject* v = static_cast<UObject*>(defensor);
-        if (!vivo(v)) return {};
-        const Autor d = responsavel(v);
-        return {d.com_dono, d.bicho, uid_de(estado_do_controle(static_cast<UObject*>(controle))), uid_de(d.estado)};
-    }
-
-    Golpe em_pal(void* controle, void* defensor) { return em_inimigo(controle, defensor); }
-
-    Golpe em_mim(void* controle, void** otomo)
-    {
-        if (!otomo || p.otomo < 0 || p.info < 0 || p.info_atacante < 0) return {};
-        uint8_t* parametros = reinterpret_cast<uint8_t*>(otomo) - p.otomo;
-        const Autor a = responsavel(apontado(parametros + p.info, p.info_atacante));
-        if (a.jogador) return {}; // ele mesmo, ou outro jogador: esse golpe também vem pelo ToEnemyPlayer
-        return {a.com_dono, a.bicho, uid_de(a.estado), uid_de(estado_do_controle(static_cast<UObject*>(controle)))};
-    }
-
     int opcao()
     {
         void* o = opcoes_do_mundo();
@@ -319,13 +220,6 @@ namespace logout::jogo
         return true;
     }
     void esquecer(const std::string& uid) { g_numeros.erase(uid); }
-
-    Corpo personagem(void* corpo)
-    {
-        UObject* c = static_cast<UObject*>(corpo);
-        if (!vivo(c)) return Corpo::NENHUM;
-        return e(c, p.personagem) ? estado_de(c) : Corpo::VIVO; // montado: quem o jogador controla é o Pal
-    }
 
     Corpo corpo(const std::string& uid)
     {
